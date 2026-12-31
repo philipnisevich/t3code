@@ -1140,6 +1140,37 @@ describe("DesktopWindow", () => {
     }),
   );
 
+  it.effect("keeps the main window when it is closed while an extra window opens", () =>
+    Effect.gen(function* () {
+      const main = makeFakeBrowserWindow();
+      const extra = makeFakeBrowserWindow();
+      const createCount = yield* Ref.make(0);
+      const preventDefault = vi.fn();
+      const layer = layerTest({
+        window: main.window,
+        extraWindows: [extra.window],
+        createCount,
+        mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+        onWindowCreate: Effect.gen(function* () {
+          if ((yield* Ref.get(createCount)) === 2) {
+            main.windowListeners.get("close")?.({ preventDefault });
+          }
+        }),
+      });
+
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+        main.windowListeners.get("ready-to-show")?.();
+        yield* desktopWindow.openWindow;
+
+        assert.strictEqual(preventDefault.mock.calls.length, 1);
+        assert.strictEqual(main.hide.mock.calls.length, 1);
+        assert.strictEqual(main.close.mock.calls.length, 0);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
   it.effect("opens only web links from popups and declines external-protocol navigations", () =>
     Effect.gen(function* () {
       const fakeWindow = makeFakeBrowserWindow();

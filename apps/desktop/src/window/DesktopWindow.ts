@@ -582,6 +582,8 @@ export const make = Effect.gen(function* () {
   // The main window hosts browser tabs, links and notifications for every app window, so closing
   // it before the others only hides it. It then closes with the last of them.
   let mainClosesWithLastExtraWindow = false;
+  // Counted before they exist, so that closing the main window meanwhile still only hides it.
+  let openingExtraWindows = 0;
   // A thread pop-out is an empty window an app renderer draws into, so it shares that page's
   // process and state. One IPC call from the app's top frame buys one window with that name.
   const allowedThreadPopoutNames = new Set<string>();
@@ -620,7 +622,7 @@ export const make = Effect.gen(function* () {
   });
 
   const hasExtraWindows = electronWindow.appWindows.pipe(
-    Effect.map((windows) => windows.length > 1),
+    Effect.map((windows) => openingExtraWindows > 0 || windows.length > 1),
   );
 
   const closeMainAfterLastExtraWindow = Effect.gen(function* () {
@@ -1701,14 +1703,26 @@ export const make = Effect.gen(function* () {
 
   const openWindow = Effect.gen(function* () {
     if (yield* Ref.get(desktopState.quitting)) return;
+    // Read before the main window, so it cannot close between that check and the count below.
+    const waiting = yield* waitingForBackend;
     const main = yield* electronWindow.main;
     const mainOnScreen =
       Option.isSome(main) &&
       !pendingMainReveals.has(main.value) &&
       (main.value.isVisible() || main.value.isMinimized());
     // A page loaded before the backend confirms itself can be stranded on failed auth.
-    if (!mainOnScreen || (yield* waitingForBackend)) return yield* activate;
-    yield* createWindow("extra");
+    if (!mainOnScreen || waiting) return yield* activate;
+    yield* Effect.acquireUseRelease(
+      Effect.sync(() => {
+        openingExtraWindows += 1;
+      }),
+      () => createWindow("extra"),
+      // Closes a main window that hid for a window which then failed to open.
+      () =>
+        Effect.sync(() => {
+          openingExtraWindows -= 1;
+        }).pipe(Effect.andThen(closeMainAfterLastExtraWindow)),
+    );
     yield* logWindowInfo("extra window created");
   }).pipe(Effect.withSpan("desktop.window.openWindow"));
 
